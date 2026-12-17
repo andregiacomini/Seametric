@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-use crate::{MmPoint, PatternError};
+use crate::{MmPoint, PatternError, cubic_bezier_length};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -68,6 +68,13 @@ impl Piece {
         self.points.iter().find(|p| p.id == id)
     }
 
+    pub fn line_endpoints(&self, line: &LineSegment) -> Option<[MmPoint; 2]> {
+        Some([
+            self.point(line.start)?.position,
+            self.point(line.end)?.position,
+        ])
+    }
+
     pub fn bezier_controls(&self, curve: &CubicBezierSegment) -> Option<[MmPoint; 4]> {
         Some([
             self.point(curve.start)?.position,
@@ -81,6 +88,23 @@ impl Piece {
         self.beziers
             .iter()
             .any(|curve| curve.control_start == point || curve.control_end == point)
+    }
+
+    /// Sum of straight and curved edges in millimeters, excluding the grainline.
+    /// Returns `None` if a point is missing or a measurement is nonfinite.
+    pub fn total_edge_length(&self) -> Option<f64> {
+        let lines = self.segments.iter().map(|line| {
+            let [start, end] = self.line_endpoints(line)?;
+            Some(start.distance_to(end))
+        });
+        let curves = self
+            .beziers
+            .iter()
+            .map(|curve| cubic_bezier_length(self.bezier_controls(curve)?).ok());
+        lines.chain(curves).try_fold(0.0, |sum, edge| {
+            let total = sum + edge?;
+            total.is_finite().then_some(total)
+        })
     }
 }
 
@@ -233,6 +257,52 @@ impl Document {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::PatternCommand;
+
+    #[test]
+    fn total_edge_length_uses_current_endpoints_and_handles_without_the_grainline() {
+        assert_eq!(
+            Document::sample_skirt().pieces[0].total_edge_length(),
+            Some(2000.0)
+        );
+
+        let mut document = Document::sample_curved_skirt();
+        let original = document.pieces[0].total_edge_length().unwrap();
+        assert!((original - 2025.172612).abs() < 0.01);
+
+        for (id, x) in [(5, 300.0), (6, 100.0)] {
+            document
+                .apply(PatternCommand::MovePoint {
+                    piece_id: PieceId(1),
+                    point_id: PointId(id),
+                    to: MmPoint::new(x, 600.0),
+                })
+                .unwrap();
+        }
+        assert_eq!(document.pieces[0].total_edge_length(), Some(2000.0));
+
+        document
+            .apply(PatternCommand::MovePoint {
+                piece_id: PieceId(1),
+                point_id: PointId(2),
+                to: MmPoint::new(0.0, 0.0),
+            })
+            .unwrap();
+        let expected = 1000.0 + 400.0_f64.hypot(600.0);
+        assert_eq!(document.pieces[0].total_edge_length(), Some(expected));
+    }
+
+    #[test]
+    fn total_edge_length_reports_unavailable_for_missing_geometry_or_overflow() {
+        let mut piece = Document::sample_skirt().pieces.remove(0);
+        piece.points[0].position.x = -f64::MAX;
+        piece.points[1].position.x = f64::MAX;
+        assert_eq!(piece.total_edge_length(), None);
+        piece.points.clear();
+        assert_eq!(piece.total_edge_length(), None);
+        piece.segments.clear();
+        assert_eq!(piece.total_edge_length(), Some(0.0));
+    }
 
     #[test]
     fn sample_is_physical_and_json_round_trips_exactly() {

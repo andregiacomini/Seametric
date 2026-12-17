@@ -1,6 +1,6 @@
 use crate::app::{PatternApp, Selection};
 use eframe::egui::{self, Color32, PointerButton, Pos2, Rect, Sense, Stroke, Vec2};
-use pattern_core::{CanvasPoint, MmPoint, ViewTransform, cubic_bezier_point};
+use pattern_core::{CanvasPoint, MmPoint, ViewTransform, cubic_bezier_length, cubic_bezier_point};
 
 #[derive(Clone, Copy)]
 pub(crate) struct Drag {
@@ -30,7 +30,7 @@ fn local(rect: Rect, pos: Pos2) -> CanvasPoint {
 fn bezier_polyline(controls: [MmPoint; 4], scale: f64) -> Option<Vec<MmPoint>> {
     let polygon_length: f64 = controls
         .windows(2)
-        .map(|pair| (pair[1].x - pair[0].x).hypot(pair[1].y - pair[0].y))
+        .map(|pair| pair[0].distance_to(pair[1]))
         .sum();
     let steps = (polygon_length * scale / 6.0).ceil().clamp(16.0, 1024.0) as usize;
     (0..=steps)
@@ -141,6 +141,9 @@ impl PatternApp {
             if let Some((button, press_pos)) = pressed {
                 let target = if button == PointerButton::Primary {
                     let selection = self.hit_point(rect, press_pos);
+                    if self.selected != selection {
+                        ui.ctx().request_repaint();
+                    }
                     self.select(selection);
                     if let Some(selection) = selection {
                         let cursor = self.view.canvas_to_model(local(rect, press_pos));
@@ -191,11 +194,16 @@ impl PatternApp {
                     DragTarget::Point {
                         selection, offset, ..
                     } => {
+                        let previous = self.edit_position;
                         let cursor = self.view.canvas_to_model(local(rect, pos));
                         self.drag_point(
                             selection,
                             MmPoint::new(cursor.x + offset.x, cursor.y + offset.y),
                         );
+                        if self.edit_position != previous {
+                            // The inspector is laid out before the canvas processes the drag.
+                            ui.ctx().request_repaint();
+                        }
                     }
                 }
                 drag.last_pos = pos;
@@ -280,18 +288,30 @@ impl PatternApp {
                             .collect(),
                         Stroke::new(2.5, ink),
                     ));
+                    if let Ok(midpoint) = cubic_bezier_point(controls, 0.5) {
+                        let label = self.screen(rect, midpoint) + Vec2::new(0.0, -12.0);
+                        if rect.contains(label)
+                            && let Ok(length) = cubic_bezier_length(controls)
+                            && length * self.view.scale() > 75.0
+                        {
+                            painter.text(
+                                label,
+                                egui::Align2::CENTER_BOTTOM,
+                                format!("≈{length:.1} mm"),
+                                egui::FontId::proportional(12.0),
+                                ink,
+                            );
+                        }
+                    }
                 }
             }
             for segment in &piece.segments {
-                if let (Some(start), Some(end)) =
-                    (piece.point(segment.start), piece.point(segment.end))
-                {
-                    let a = self.screen(rect, start.position);
-                    let b = self.screen(rect, end.position);
+                if let Some([start, end]) = piece.line_endpoints(segment) {
+                    let a = self.screen(rect, start);
+                    let b = self.screen(rect, end);
                     painter.line_segment([a, b], Stroke::new(2.5, ink));
-                    if a.distance(b) > 75.0 {
-                        let length = (end.position.x - start.position.x)
-                            .hypot(end.position.y - start.position.y);
+                    let length = start.distance_to(end);
+                    if a.distance(b) > 75.0 && length.is_finite() {
                         painter.text(
                             a.lerp(b, 0.5) + Vec2::new(12.0, -12.0),
                             egui::Align2::CENTER_BOTTOM,

@@ -9,7 +9,7 @@ pub use document::{
     CubicBezierSegment, Document, Grainline, LineSegment, PatternPoint, Piece, PieceId,
     PieceMetadata, PointId,
 };
-pub use geometry::{CanvasPoint, MmPoint, ViewTransform, cubic_bezier_point};
+pub use geometry::{CanvasPoint, MmPoint, ViewTransform, cubic_bezier_length, cubic_bezier_point};
 
 #[derive(Debug)]
 pub enum PatternError {

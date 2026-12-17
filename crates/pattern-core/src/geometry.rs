@@ -17,6 +17,11 @@ impl MmPoint {
     pub fn is_finite(self) -> bool {
         self.x.is_finite() && self.y.is_finite()
     }
+
+    /// Straight-line distance in millimeters.
+    pub fn distance_to(self, other: Self) -> f64 {
+        (other.x - self.x).hypot(other.y - self.y)
+    }
 }
 
 /// Evaluate a cubic Bézier at `t` in the inclusive interval `[0, 1]`.
@@ -61,6 +66,72 @@ pub fn cubic_bezier_point(controls: [MmPoint; 4], t: f64) -> Result<MmPoint, Pat
         ));
     }
     Ok(point)
+}
+
+/// Approximate the arc length of a cubic Bézier in millimeters.
+///
+/// Uses the chord and control polygon as lower and upper bounds, refining their
+/// midpoint estimate with a 0.01 mm error budget for typical pattern sizes and a
+/// relative tolerance for large curves. Subdivision depth is bounded. Nonfinite
+/// controls or a length outside the finite range of `f64` produce an error.
+pub fn cubic_bezier_length(controls: [MmPoint; 4]) -> Result<f64, PatternError> {
+    if !controls.iter().all(|point| point.is_finite()) {
+        return Err(PatternError::Invalid(
+            "Bezier controls must be finite millimeters".into(),
+        ));
+    }
+
+    // Work with differences to preserve small features far from the origin.
+    let differences = |factor| {
+        std::array::from_fn(|i| {
+            let [a, b] = [controls[i], controls[i + 1]];
+            MmPoint::new(b.x * factor - a.x * factor, b.y * factor - a.y * factor)
+        })
+    };
+    let mut edges: [MmPoint; 3] = differences(1.0);
+    let restore = if edges.iter().all(|edge| edge.is_finite()) {
+        1.0
+    } else {
+        // A control edge can overflow even if the curve itself has finite length.
+        edges = differences(0.5);
+        2.0
+    };
+    let scale = edges
+        .iter()
+        .map(|edge| edge.x.abs().max(edge.y.abs()))
+        .fold(0.0, f64::max);
+    if scale == 0.0 {
+        return Ok(0.0);
+    }
+
+    let normalized = edges.map(|edge| MmPoint::new(edge.x / scale, edge.y / scale));
+    let tolerance = (0.01 / restore / scale).max(1e-8);
+    let length = bezier_length_estimate(normalized, tolerance, 14) * scale * restore;
+    if !length.is_finite() {
+        return Err(PatternError::Invalid(
+            "Bezier length must be finite millimeters".into(),
+        ));
+    }
+    Ok(length)
+}
+
+fn bezier_length_estimate([a, b, c]: [MmPoint; 3], tolerance: f64, depth: u8) -> f64 {
+    let polygon = a.x.hypot(a.y) + b.x.hypot(b.y) + c.x.hypot(c.y);
+    let chord = (a.x + b.x + c.x).hypot(a.y + b.y + c.y);
+    if depth == 0 || polygon - chord <= 2.0 * tolerance {
+        return (polygon + chord) * 0.5;
+    }
+
+    // Midpoint de Casteljau subdivision expressed as the children's edge vectors.
+    let midpoint_edge =
+        |p: MmPoint, q: MmPoint| MmPoint::new((p.x + q.x) * 0.25, (p.y + q.y) * 0.25);
+    let ab = midpoint_edge(a, b);
+    let bc = midpoint_edge(b, c);
+    let middle = MmPoint::new((ab.x + bc.x) * 0.5, (ab.y + bc.y) * 0.5);
+    let left = [MmPoint::new(a.x * 0.5, a.y * 0.5), ab, middle];
+    let right = [middle, bc, MmPoint::new(c.x * 0.5, c.y * 0.5)];
+    bezier_length_estimate(left, tolerance * 0.5, depth - 1)
+        + bezier_length_estimate(right, tolerance * 0.5, depth - 1)
 }
 
 /// Canvas-local logical display units, x right and y down (egui points, not hardware pixels).
@@ -247,6 +318,51 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn cubic_length_matches_analytic_curves_in_both_directions() {
+        assert!((cubic_bezier_length(arch()).unwrap() - 200.0).abs() < 0.01);
+
+        // x = 60t and y = 60t², translated away from the origin.
+        let mut parabola = [20.0, 40.0, 60.0, 80.0].map(|x| MmPoint::new(x, -100.0));
+        parabola[2].y += 20.0;
+        parabola[3].y += 60.0;
+        let exact = 15.0 * (2.0 * 5.0_f64.sqrt() + 2.0_f64.asinh());
+        let forward = cubic_bezier_length(parabola).unwrap();
+        assert!((forward - exact).abs() < 0.01);
+        parabola.reverse();
+        close(cubic_bezier_length(parabola).unwrap(), forward);
+    }
+
+    #[test]
+    fn cubic_length_handles_straight_collapsed_and_backtracking_curves() {
+        let origin = MmPoint::new(0.0, 0.0);
+        let end = MmPoint::new(30.0, 40.0);
+        close(
+            cubic_bezier_length([origin, origin, end, end]).unwrap(),
+            50.0,
+        );
+        close(cubic_bezier_length([end; 4]).unwrap(), 0.0);
+
+        // Travels to x = 90 and then returns to x = 0.
+        let handle = MmPoint::new(120.0, 0.0);
+        close(
+            cubic_bezier_length([origin, handle, handle, origin]).unwrap(),
+            180.0,
+        );
+    }
+
+    #[test]
+    fn cubic_length_checks_overflow_without_rejecting_large_finite_curves() {
+        let origin = MmPoint::new(0.0, 0.0);
+        let positive = MmPoint::new(f64::MAX * 0.85, 0.0);
+        let negative = MmPoint::new(-positive.x, 0.0);
+        let length = cubic_bezier_length([origin, positive, negative, origin]).unwrap();
+        let expected = 0.85 * 2.0 / 3.0_f64.sqrt();
+        assert!((length / f64::MAX - expected).abs() < 1e-8);
+        assert!(cubic_bezier_length([negative, negative, positive, positive]).is_err());
+        assert!(cubic_bezier_length([MmPoint::new(f64::NAN, 0.0); 4]).is_err());
     }
 
     #[test]

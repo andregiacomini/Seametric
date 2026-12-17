@@ -3,8 +3,11 @@
 **Garment patternmaking, built in the open.**
 
 Seametric is an independent, open-source garment pattern CAD project written in
-Rust. We are building toward a future where more people can access, understand,
-and shape the digital tools used to make clothes.
+Rust. Its long-term goal is **functional parity with the professional
+patternmaking workflows of Audaces Moldes and Lectra Modaris**. The desktop
+editor and a local Model Context Protocol (MCP) server will expose the same
+modeling operations. Agents will draft and revise editable patterns, and
+patternmakers will review the result and make targeted adjustments on the canvas.
 
 The prototype brings together point editing in real measurements, a navigable
 canvas, undo/redo, and readable local documents. It is a small beginning toward
@@ -17,7 +20,7 @@ more accessible garment design and clothing production.
 > edges; testing and feedback help guide its development.
 
 [Why Seametric](#why-seametric) · [Features](#features) ·
-[Get started](#get-started) · [Project status](#project-status) ·
+[Get started](#get-started) · [Project status](#project-status) · [Roadmap](ROADMAP.md) ·
 [Under the hood](#under-the-hood) · [Contributing](#contributing)
 
 ## Why Seametric
@@ -59,6 +62,14 @@ and save/load behavior as corner edits.
 
 Pan across the canvas, zoom around the cursor, and use **Fit piece** to return to
 the full panel. Moving the view leaves the pattern's measurements unchanged.
+
+### Measure edges
+
+The canvas labels straight and curved edges in millimeters when there is room to
+display the labels. The inspector's **Total edge length** adds the straight and
+curved edges of each piece and excludes the grainline. The `≈` symbol marks values
+that include a Bézier arc-length estimate. Measurements update as you edit a
+corner or handle, and zooming leaves the values unchanged.
 
 ### Revisit your point edits
 
@@ -127,13 +138,13 @@ grainline editing, snapping, grading, printing, and external CAD file formats ar
 outside this milestone. Native file dialogs, autosave, and unsaved-change
 confirmation are also unavailable.
 
-Platform coverage is limited. Native pinch gestures and a complete manual pass of
-the new curve controls still need verification. Automated tests cover interaction
-behavior, but do not replace that check.
+The macOS desktop smoke test covered selecting and dragging a Bézier handle,
+panning, scroll zoom, undo, and saving and reopening a JSON document.
 
-The long-term direction is broader access to garment design and production tools.
-Progress starts with making this small prototype dependable and learning from
-people who make clothes.
+The next planned milestone will let an agent create a two-piece skirt pattern
+through MCP, check the joining seams, and hand off an editable draft to the
+desktop. The later milestones cover professional drafting, parametric patterns,
+size grading, industrial preparation, and 3D fitting. [Full roadmap](ROADMAP.md)
 
 ## Under the hood
 
@@ -154,6 +165,10 @@ and accepts finite controls and a finite parameter in `[0, 1]`; invalid inputs
 return an error. For controls `(0, 0)`, `(0, 100)`, `(100, 100)`, `(100, 0)`,
 `t = 0.5` gives `(50, 75)` mm. The canvas uses this helper to draw the editable
 sample curve, with bounded sampling that becomes denser as the view zooms in.
+`cubic_bezier_length(controls)` measures the same curve in millimeters by subdividing
+it and comparing chord and control-polygon lengths. This calculation is independent
+of the zoom level. Edge measurements are computed from the current point coordinates
+and are never stored in JSON.
 
 <details>
 <summary>Document model, command examples, and persistence details</summary>
@@ -261,7 +276,8 @@ cargo run -p pattern-desktop --offline
 Omit `--offline` when dependencies need to be fetched.
 
 Tests cover cubic Bézier endpoints, known interior points, straight and degenerate
-curves, parameter reversal, large coordinates and invalid inputs; view transforms,
+curves, parameter reversal, large coordinates and invalid inputs, arc length and
+live edge measurements; view transforms,
 curve references and version 1 migration, handle dragging at different zoom levels,
 handle undo/redo and persistence; point editing, segment references, atomic command
 rejection, relative movement and overflow, document validation, JSON round trips,

@@ -356,6 +356,14 @@ impl PatternApp {
                         piece.segments.len(),
                         piece.beziers.len()
                     ));
+                    let length = piece.total_edge_length().map_or_else(
+                        || "unavailable".into(),
+                        |length| {
+                            let prefix = if piece.beziers.is_empty() { "" } else { "≈" };
+                            format!("{prefix}{length:.1} mm")
+                        },
+                    );
+                    ui.label(format!("Total edge length: {length}"));
                     ui.label(&piece.metadata.notes);
                     ui.add_space(8.0);
                 }
@@ -393,6 +401,7 @@ impl PatternApp {
                     });
                     if ui.button("Apply coordinates").clicked() {
                         self.move_point(selection, self.edit_position);
+                        ui.ctx().request_repaint();
                     }
                     ui.add_space(8.0);
                     ui.label(RichText::new("Relative move").strong());
@@ -420,6 +429,7 @@ impl PatternApp {
                         .clicked()
                     {
                         self.offset_selected_point();
+                        ui.ctx().request_repaint();
                     }
                     if ui.button("Deselect").clicked() {
                         self.select(None);
@@ -471,6 +481,75 @@ mod tests {
             piece: PieceId(1),
             point: PointId(1),
         }
+    }
+
+    #[test]
+    fn canvas_and_inspector_measurements_follow_edits_and_ignore_zoom() {
+        fn labels(app: &mut PatternApp, ctx: &egui::Context) -> Vec<String> {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1180.0, 800.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    app.inspector(ui);
+                    egui::CentralPanel::default().show(ui, |ui| app.canvas(ui));
+                },
+            );
+            output.textures_delta.clear();
+            output
+                .shapes
+                .into_iter()
+                .filter_map(|shape| match shape.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        let ctx = egui::Context::default();
+        let mut app = PatternApp::default();
+        for scale in [0.5, 1.0] {
+            app.fit_pending = false;
+            app.view = ViewTransform::new(CanvasPoint::new(200.0, 700.0), scale).unwrap();
+            let displayed = labels(&mut app, &ctx);
+            assert!(displayed.iter().any(|label| label == "≈425.2 mm"));
+            assert!(
+                displayed
+                    .iter()
+                    .any(|label| label == "Total edge length: ≈2025.2 mm")
+            );
+        }
+
+        for (point, x) in [(PointId(5), 300.0), (PointId(6), 100.0)] {
+            app.move_point(
+                Selection {
+                    piece: PieceId(1),
+                    point,
+                },
+                MmPoint::new(x, 600.0),
+            );
+        }
+        let displayed = labels(&mut app, &ctx);
+        assert!(displayed.iter().any(|label| label == "≈400.0 mm"));
+        assert!(
+            displayed
+                .iter()
+                .any(|label| label == "Total edge length: ≈2000.0 mm")
+        );
+        app.undo();
+        app.undo();
+        let displayed = labels(&mut app, &ctx);
+        assert!(displayed.iter().any(|label| label == "≈425.2 mm"));
+        assert!(
+            displayed
+                .iter()
+                .any(|label| label == "Total edge length: ≈2025.2 mm")
+        );
+        assert!(!app.dirty);
     }
 
     #[test]
